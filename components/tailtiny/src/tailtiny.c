@@ -117,6 +117,34 @@ static void *cjson_psram_malloc(size_t size) {
  * Factory Reset
  * ========================================================================== */
 
+bool tailtiny_has_saved_identity(void) {
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) return false;
+    const char *keys[] = {NVS_KEY_MACHINE_PRI, NVS_KEY_WG_PRI, NVS_KEY_DISCO_PRI};
+    bool valid = true;
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        size_t length = 0;
+        if (nvs_get_blob(nvs, keys[i], NULL, &length) != ESP_OK || length != 32) {
+            valid = false;
+            break;
+        }
+    }
+    nvs_close(nvs);
+    return valid;
+}
+
+esp_err_t tailtiny_forget_identity(void) {
+    esp_err_t err = ml_peer_nvs_erase_saved();
+    if (err != ESP_OK) return err;
+    nvs_handle_t nvs;
+    err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err != ESP_OK) return err;
+    err = nvs_erase_all(nvs);
+    if (err == ESP_OK) err = nvs_commit(nvs);
+    nvs_close(nvs);
+    return err;
+}
+
 esp_err_t tailtiny_factory_reset(void) {
     esp_err_t err;
 
@@ -155,7 +183,7 @@ esp_err_t tailtiny_factory_reset(void) {
  * ========================================================================== */
 
 tailtiny_t *tailtiny_init(const tailtiny_config_t *config) {
-    if (!config || !config->auth_key) {
+    if (!config || (!config->auth_key && !config->login_url_cb)) {
         ESP_LOGE(TAG, "Invalid config: auth_key required");
         return NULL;
     }
@@ -215,7 +243,7 @@ tailtiny_t *tailtiny_init(const tailtiny_config_t *config) {
     ml_peer_nvs_init();
 
     /* Initialize HTTP config server (loads NVS peer allowlist + settings) */
-    ml->config_httpd = ml_config_httpd_init();
+    if (!ml->config.disable_config_httpd) ml->config_httpd = ml_config_httpd_init();
 
     /* Override config with NVS-saved settings (web UI save → restart flow).
      * NVS settings take priority over Kconfig defaults.  Strings are copied
@@ -597,7 +625,22 @@ static void ml_task_mark(tailtiny_t *ml, uint32_t bit) {
     taskEXIT_CRITICAL(&s_tasks_lock);
 }
 
+#if CONFIG_ML_LOG_TASK_RESOURCES
+void ml_log_task_resources(const char *phase) {
+    const uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    const uint32_t psram = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    printf("[TAILNET] %s task=%s internal=%u largest=%u minimum=%u psram=%u stack_free=%u\n",
+           phase, pcTaskGetName(NULL), (unsigned)heap_caps_get_free_size(internal),
+           (unsigned)heap_caps_get_largest_free_block(internal),
+           (unsigned)heap_caps_get_minimum_free_size(internal),
+           (unsigned)heap_caps_get_free_size(psram), (unsigned)uxTaskGetStackHighWaterMark(NULL));
+}
+#endif
+
 void ml_task_exit(tailtiny_t *ml, uint32_t bit) {
+#if CONFIG_ML_LOG_TASK_RESOURCES
+    ml_log_task_resources("task exit");
+#endif
     /* Unpublish the handle before the task is deleted: the config UI's
      * /api/monitor calls eTaskGetState() on these, and tailtiny_stop()
      * compares them with the calling task. wg_mgr_exit() has already

@@ -297,8 +297,11 @@ static err_t wg_udp_output_cb(uint32_t dest_ip, uint16_t dest_port,
 
 /* Run on tcpip_thread: see ml_tcpip_run() */
 static void wg_netif_down_on_tcpip(void *arg) {
-    netif_set_link_down((struct netif *)arg);
-    netif_set_down((struct netif *)arg);
+    struct netif *netif = (struct netif *)arg;
+    /* wireguardif_shutdown cancels an lwIP core timer. */
+    wireguardif_shutdown(netif);
+    netif_set_link_down(netif);
+    netif_set_down(netif);
 }
 
 static void wg_netif_remove_on_tcpip(void *arg) {
@@ -2024,7 +2027,6 @@ void ml_wg_mgr_task(void *arg) {
          * ml->wg_netif on lwIP's thread, and the two calls below run there
          * after any callback already started. */
         ml->wg_netif = NULL;
-        wireguardif_shutdown(netif);
         ml_tcpip_run(wg_netif_down_on_tcpip, netif);
         vTaskDelay(pdMS_TO_TICKS(100));
         ml_tcpip_run(wg_netif_remove_on_tcpip, netif);
